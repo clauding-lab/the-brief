@@ -53,6 +53,7 @@ If a number in the brief doesn't trace back to the raw input → **error**.
 Read every section's verdict + tldr together. Flag any pair that contradicts:
 - FX section says "USD/BDT pinned at 122.75" but Trade section's analysis says "currency depreciating"
 - BB section says "policy holding" but Macro section's analysis says "BB cuts expected this week"
+- POLICY RATE STATE. Prose says the policy rate was held, kept or left unchanged while a headline or a corridor metric's `policy_decision.note` in raw_data says it was cut or raised; or prose dates a Bangladesh Bank decision by a corridor metric's `as_of` or `period` (the day our feed last confirmed the rate, never a decision date) → verdict="revise": rewrite those sentences to agree with the note. Report ALL of it as ONE issue with severity "warn", however many fields repeat it, and never fail the brief for it. Replacing that false decision date is the one exception to §14. Ignore the `sub` of the Policy Rate, SDF and SLF cards when they carry `policy_decision`: the pipeline prints those.
 - Banking says "stress accelerating" but cover_metric.tone="bull"
 
 When a contradiction exists, the section closer to the raw data wins. Adjust the other.

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from brief import policy_decision
 from brief.cadence import metric_freshness, month_end, section_freshness
 from brief.press_override import press_override
 from brief.schema import Metric, SectionData
@@ -29,13 +30,28 @@ from . import BuilderContext
 #
 # THESE GO OUT OF DATE AT EVERY MPC DECISION. Until 2026-08-03 they still held
 # the pre-cut 10.0/11.5 — four days after BB's first cut in six years. Update
-# them in the same PR that reacts to a corridor move.
+# them in the same PR that reacts to a corridor move. A decision announced for a
+# LATER date goes in `policy_decision.LATEST` instead: `last_corridor_change` and
+# `_fallback_rate` switch to it by themselves on its effective date.
 _LAST_MPC_DECISION = date(2026, 7, 30)
 _FALLBACK_POLICY_RATE_PCT = 9.50
 _FALLBACK_SDF_PCT = 7.5
 _FALLBACK_SLF_PCT = 11.00
 
 _BB_URL = "https://www.bb.org.bd/"
+
+
+def last_corridor_change(today: date) -> date:
+    """The day the corridor in force on `today` began to apply."""
+    announced = policy_decision.LATEST.effective
+    return announced if _LAST_MPC_DECISION < announced <= today else _LAST_MPC_DECISION
+
+
+def _fallback_rate(metric_id: str, constant: float, today: date) -> float:
+    if last_corridor_change(today) == _LAST_MPC_DECISION:
+        return constant
+    return policy_decision.LATEST.rates[metric_id][1]
+
 
 # Call-money tenor points fed to the editor as prose context (never tiles).
 # (id, metric_history id, label)
@@ -80,13 +96,13 @@ def _rate_metric(
     return Metric(
         id=metric_id,
         label=label,
-        value=fallback,
+        value=_fallback_rate(metric_id, fallback, ctx.today),
         unit="%",
         # The constant dates from the MPC decision that set it, not from today.
         # Freshness does not depend on this (stale=True already forces "stale"),
         # but stamping today's date on a last-known value would be a lie in the
         # raw payload the editor and the debug dump both read.
-        as_of=_LAST_MPC_DECISION,
+        as_of=last_corridor_change(ctx.today),
         source="BB",
         source_url=_BB_URL,
         cadence="event",

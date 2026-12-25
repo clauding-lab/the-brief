@@ -148,17 +148,18 @@ def test_year_ago_is_none_when_window_too_short():
 
 def test_year_ago_point_tolerates_a_ragged_monthly_grid():
     """Real monthly series are stamped month-START or month-END inconsistently,
-    so an exact 365-day hit is not guaranteed — a point within the tolerance
-    window still counts, one far outside it does not."""
+    so an exact 365-day hit is not guaranteed: a point anywhere in the same month
+    a year earlier counts, one in any other month does not. (Until issue #317 a
+    July point 30 days off counted as June's year-ago; that rule was the bug.)"""
     near = [
-        SeriesPointV6(key="k", ts="2025-07-31", value=4.4),   # 30 days off target
+        SeriesPointV6(key="k", ts="2025-06-01", value=4.4),   # 29 days off target
         SeriesPointV6(key="k", ts="2026-01-31", value=4.1),
         SeriesPointV6(key="k", ts="2026-06-30", value=3.9),
     ]
     assert summarize_series_points(near)["k"]["value_1y_ago"] == 4.4
 
     far = [
-        SeriesPointV6(key="k", ts="2025-01-31", value=4.4),   # ~150 days off target
+        SeriesPointV6(key="k", ts="2025-07-01", value=4.4),   # 1 day off target, wrong month
         SeriesPointV6(key="k", ts="2026-06-30", value=3.9),
     ]
     assert summarize_series_points(far)["k"]["value_1y_ago"] is None

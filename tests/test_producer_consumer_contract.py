@@ -406,7 +406,10 @@ def test_live_corridor_card_is_dated_by_the_producers_row_only_as_a_liveness_clo
         assert {(c.as_of, c.cadence, c.stale) for c in cards} == {(card_date, "event", stale)}
         raw = [m for m in pipeline_v6._to_v6_raw([section], today=TODAY)[0]["metrics"]
                if m["id"] in CORRIDOR_CARD_IDS]
-        assert {m["period"] for m in raw} == {period_label(card_date, "event")}
+        # Changed on purpose after issue #317: a live card's label says what the date is
+        # (last confirmation), because a bare day was printed as a decision date.
+        label = period_label(card_date, "event")
+        assert {m["period"] for m in raw} == {label if stale else f"in force on {label}"}
         # A fresh corridor card carries no vintage to the editor; a fallback carries its MPC one.
         assert {(m["vintage"] or {}).get("as_of") for m in raw} == {
             card_date.isoformat() if stale else None}
