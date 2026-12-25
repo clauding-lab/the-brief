@@ -77,6 +77,7 @@ from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
+from brief import policy_decision
 from brief.press_override import is_press_card_source
 
 
@@ -113,7 +114,7 @@ class NumberWarning:
     note: str | None = None
 
     def describe(self) -> str:
-        if self.kind == REFUSED_FIGURE_KIND:
+        if self.kind in (REFUSED_FIGURE_KIND, "policy_hold_claim"):
             return f"[{self.kind}] {self.field_path}: {self.matched_text!r} {self.note}"
         if self.note:
             return f"{self._unmatched()} · {self.note}"
@@ -438,7 +439,25 @@ def _grounding_entries(raw_section: Any) -> list[dict[str, Any]]:
     return (
         _series_summary_entries(raw_section.get("series_summary"))
         + _history_fact_entries(raw_section.get("history_facts"))
+        + _policy_decision_entries(raw_section)
     )
+
+
+def _policy_decision_entries(raw_section: dict[str, Any]) -> list[dict[str, Any]]:
+    """Both rates, and the size, of a decision announced for a later date
+    (`brief.policy_decision`), which the prompt asks the editor to state beside the rate still in force."""
+    out: list[dict[str, Any]] = []
+    for m in raw_section.get("metrics") or []:
+        decision = m.get("policy_decision")
+        if not isinstance(decision, dict):
+            continue
+        before, after = decision.get("from_pct"), decision.get("to_pct")
+        size = abs(after - before) if before is not None and after is not None else None
+        for value in (before, after, size):  # `size` is the "50bp" of "a 50bp cut"
+            norm = _normalize_metric_value("%", value)
+            if norm is not None:
+                out.append(norm)
+    return out
 
 
 # The policy corridor. These three are not "the BB section's numbers" — they
@@ -477,6 +496,7 @@ def _corridor_anchor_entries(
             norm = _normalize_metric_value(m.get("unit", ""), m.get("value"))
             if norm is not None:
                 out.append(norm)
+        out.extend(_policy_decision_entries(raw_section))
     return out
 
 
@@ -1286,6 +1306,110 @@ def check_year_ago_claims(
     return warnings
 
 
+# ─── WARN-mode: "held" beside a rate-move headline (issue 317) ─────────────
+# The brief told readers the policy rate had been held while its own news list carried
+# "Policy rate cut: Depositors stand to lose". The recorded decision stops that for the
+# decision we know about; this catches the next one nobody has recorded yet.
+# A bare "repo" is the rate only when a figure follows; "repo auctions" and "cash in repo" are not.
+_RATE = r"(?:(?:policy|repo|key) rates?\b|repo (?:at|to|by) \d)"
+_POLICY_MOVE_HEADLINE_RE = re.compile(
+    rf"\b{_RATE} (?:is |was |has been )?(?:cut|hike|hiked|lowered|reduced|slashed|trimmed|raised)\b(?!-)"
+    r"|\b(?:cuts?|slash(?:es|ed)?|lower(?:s|ed)|reduc(?:es|ed)|trims?|trimmed|rais(?:es|ed)|hikes?|hiked)\b"
+    rf"(?!-)[^.;:]{{0,25}}\b{_RATE}",
+    re.IGNORECASE,
+)
+# A headline that is not evidence of a Bangladesh Bank move: another central bank's, or a
+# demand, forecast or denial.
+_NOT_A_BB_MOVE_RE = re.compile(
+    r"\b(?:Fed|Federal|RBI|India\w*|ECB|Europe\w*|BoE|England|UK|US|SBP|Pakistan\w*|Sri Lanka\w*|"
+    r"China|PBOC|Japan|BoJ|Turkey|Turkish|Nepal|no|not|demands?|seeks?|wants?|urges?|calls?|expects?|"
+    r"expected|likely|(?<!in )may|might|could|should|if)\b",
+    re.IGNORECASE,
+)
+_POLICY_HOLD_RE = re.compile(
+    r"\b(?:held|holds?|holding|kept|keeps?|keeping|left|leaves?|leaving)\b"
+    r"(?:(?!\b(?:real|under|below|above|over|near|close|within|against|from|after|cuts?|rais(?:es|ed)|lowered)\b)[^.;]){0,25}"
+    rf"\b{_RATE}"
+    r"|(?<!real )\b(?:policy|repo) rate (?:(?:was|is|has been|stays?|stayed|remains?|remained) )?"
+    r"(?:held|unchanged|steady|on hold|left|kept)\b",
+    re.IGNORECASE,
+)
+_NOT_A_HOLD_CLAIM_RE = re.compile(r"\buntil\b|\b(?:not|never|rather than|instead of) (?:hold|keep|leav)",
+                                  re.IGNORECASE)
+_DECISION_DATE_RE = re.compile(
+    r"\b(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?: \d{4})?"
+    r"(?: (?:policy|rate|MPC|monetary policy|policy rate)){0,2} decision\b", re.IGNORECASE)
+
+
+def _corridor_raw_metrics(raw_sections_by_slug: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    return [m for raw in raw_sections_by_slug.values() for m in raw.get("metrics") or []
+            if m.get("id") in _CORRIDOR_ANCHOR_IDS]
+
+
+def _policy_move_evidence(final_brief: Any, corridor: list[dict[str, Any]]) -> str | None:
+    """The headline or recorded decision saying the policy rate moved, if there is one."""
+    for section in final_brief.sections:
+        for item in section.news or []:
+            headline = item.headline or ""
+            if _POLICY_MOVE_HEADLINE_RE.search(headline) and not _NOT_A_BB_MOVE_RE.search(headline):
+                return headline
+    for m in corridor:
+        decision = m.get("policy_decision")
+        if m.get("id") == "bb_policy_rate" and decision and decision["from_pct"] != decision["to_pct"]:
+            return decision["note"]
+    return None
+
+
+def _confirmation_days(corridor: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    """{(day, month)} on which the feed merely re-confirmed a live corridor rate."""
+    days: set[tuple[int, int]] = set()
+    for m in corridor:
+        confirmed = _parse_iso_date(m.get("as_of"))
+        if confirmed is not None and not m.get("stale") and confirmed != policy_decision.LATEST.decided:
+            days.add((confirmed.day, confirmed.month))
+    return days
+
+
+def check_policy_hold_claims(
+    final_brief: Any, raw_sections_by_slug: dict[str, dict[str, Any]]
+) -> list[NumberWarning]:
+    """WARN when prose says the policy rate was held while the issue's own headlines, or the
+    recorded decision, say it moved; and when prose dates a decision by the day our feed last
+    confirmed the rate. A sentence with "until" describes the old rate's last days, which is
+    right. At most one warning per field."""
+    corridor = _corridor_raw_metrics(raw_sections_by_slug)
+    evidence = _policy_move_evidence(final_brief, corridor)
+    confirmed = _confirmation_days(corridor)
+    if evidence is None and not confirmed:
+        return []
+
+    fields = [("brief", "brief.todays_call", getattr(final_brief.brief, "todays_call", None) or "")]
+    for s in final_brief.sections:
+        fields += [(s.slug, path, text) for path, text in _section_prose_fields(s)]
+        fields += [(s.slug, f"{s.slug}.metrics[{i}].sub", m.sub)
+                   for i, m in enumerate(s.metrics) if m.sub]
+    warnings: list[NumberWarning] = []
+    for section, path, text in fields:
+        for sentence in re.split(r"(?<=[.;])\s+", text):
+            held = _POLICY_HOLD_RE.search(sentence) if evidence else None
+            if held and not _NOT_A_HOLD_CLAIM_RE.search(sentence):
+                matched, note = held.group(0), (
+                    f"says the rate was held, but this issue also carries: {evidence!r}")
+            else:
+                dated = next((d for d in _DECISION_DATE_RE.finditer(sentence)
+                              if (int(d.group(1)), _MONTH_NAMES.get(d.group(2).lower())) in confirmed), None)
+                if dated is None:
+                    continue
+                matched, note = dated.group(0), (
+                    "matches the day our feed last confirmed the rate, which is not a known decision date")
+            warnings.append(NumberWarning(
+                kind="policy_hold_claim", section=section, field_path=path, matched_text=matched,
+                normalized_value=0.0, category="policy", nearest_value=None, nearest_delta=None,
+                note=note))
+            break
+    return warnings
+
+
 # ─── WARN-mode checks ───────────────────────────────────────────────────────
 
 
@@ -1843,6 +1967,7 @@ def run_prose_number_gate(
     warnings.extend(check_lede_numbers_against_builder_values(final_brief, raw_sections))
     warnings.extend(check_card_period_vs_chart_series(final_brief, raw_by_slug))
     warnings.extend(check_year_ago_claims(final_brief, raw_by_slug))
+    warnings.extend(check_policy_hold_claims(final_brief, raw_by_slug))
     warnings.extend(check_press_figure_attribution(final_brief, raw_by_slug))
 
     if warnings and strict:

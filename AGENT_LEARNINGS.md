@@ -37,6 +37,22 @@ When something ships broken, when a methodology gap is exposed, or when a smoke 
 
 ## Entries (most recent first)
 
+## 2026-12-25 — unreleased (PR pending) | Issue #317 said the policy rate was held two days after it was cut, and called rising remittances falling
+
+**Trigger:** a cross-check of issue #317 against the news and EconDelta's own rows.
+
+**What went wrong:** two faults, both an honest input with a missing label.
+(1) Bangladesh Bank cut the repo rate 9.50% to 9.00% on 23 Dec, effective 3 Jan 2027. The live row correctly still read 9.50 and nothing recorded the announcement. Its daily confirmation date reached the editor as `period: "24 Dec 2026"`, which the prompt orders it to print, so it wrote "24 December decision ... holding the policy rate at 9.50%". Issue #316 had reported the cut correctly, and #317's own news list said "Policy rate cut".
+(2) `_prior_year_point` took the nearest point within 45 days of a year ago. Remittance fetched only 12 months, so November 2026 was set against December 2025: "down 8.8%", when against November 2025 it was up 1.8%. Exports had November 2025 available and still lost it, because a month-END stamp sits one day from the next month's month-START stamp.
+
+**Lesson:** a feed of current values cannot express a change announced for later, and "nearest date" is not "same period": say what a date means, and match periods by period.
+
+**Prevention:** `brief/policy_decision.py` records announced decisions; corridor `period` reads "in force on ..."; monthly year-ago points must share the calendar month (daily ones sit within 7 days); `check_policy_hold_claims` warns when prose and headlines disagree. Pinned by `tests/test_policy_decision_announced.py` and `tests/test_year_ago_same_month.py`, on the real rows and sentences.
+
+**Hotfix:** this change. Issue #317 itself was not corrected by it.
+
+**Cross-references:** AGENTS.md landmines 24 and 34.
+
 ## 2026-09-29 — unreleased (repair branch) | A unit change shipped without an install step, for a directory that did not exist on the box
 
 **Trigger:** C1 open question OQ-8b, then a read-only controller check on Hetzner (29 Sep 2026 ~03:20 BDT, task C2).

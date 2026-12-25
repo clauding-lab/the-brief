@@ -34,10 +34,11 @@ the EconDelta-written ones.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Callable
 
+from brief import policy_decision
 from brief.cadence import months_apart, section_freshness
 from brief.history import HistoryRow, finite_number, observation_date
 from brief.history_anchors import HistoryFact, fetch_and_compute
@@ -163,8 +164,11 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
     """
     # Local import: `bb` and `macro` are sibling builders with no import
     # relationship otherwise, and this keeps the decision date single-sourced.
-    from brief.builders.bb import _LAST_MPC_DECISION
+    from brief.builders.bb import last_corridor_change
 
+    # Dated by when the rate began to apply, not when it was announced: a cut decided
+    # on 23 Dec for 3 Jan was not in force for December's CPI print.
+    last_change = last_corridor_change(ctx.today)
     if ctx.history is None:
         return (None, None, None)
     inflation = _latest(ctx.history, "point_to_point_inflation", table="metric_history")
@@ -172,7 +176,7 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
         logger.warning("macro: real_policy_rate suppressed — point_to_point_inflation unavailable")
         return (None, None, None)
 
-    if _LAST_MPC_DECISION <= inflation.as_of:
+    if last_change <= inflation.as_of:
         # Corridor moved on or before this CPI print — the at_or_before row
         # may still be a pre-decision restamp. Take the standing corridor.
         repo = _latest(ctx.history, "policy_rate_repo", table="metric_history")
@@ -180,7 +184,7 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
             logger.warning(
                 "macro: real_policy_rate suppressed — no latest policy_rate_repo to "
                 "resolve the rate in force on %s (MPC decision %s)",
-                inflation.as_of, _LAST_MPC_DECISION,
+                inflation.as_of, last_change,
             )
             return (None, None, None)
         gap = months_apart(repo.as_of, inflation.as_of)
@@ -196,12 +200,12 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
             "macro: real_policy_rate repo leg taken from the LATEST restamp (%.2f) — "
             "the %s MPC decision predates the %s inflation print, so the at_or_before "
             "row can still carry the pre-decision rate",
-            repo.value, _LAST_MPC_DECISION, inflation.as_of,
+            repo.value, last_change, inflation.as_of,
         )
         # The repo leg is dated by the DECISION, never by `repo.as_of` — that
         # is a restamp date, and landmine 24 forbids presenting it as the day
         # the rate changed. This is the branch where the two differ.
-        repo_leg = f"{repo.value:.2f}% repo ({_LAST_MPC_DECISION:%-d %b} cut)"
+        repo_leg = f"{repo.value:.2f}% repo ({last_change:%-d %b} cut)"
     else:
         repo = _at_or_before(
             ctx.history, "policy_rate_repo", inflation.as_of, table="metric_history"
@@ -216,6 +220,11 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
         # name and nothing the undated form could mislead about.
         repo_leg = f"{repo.value:.2f}% repo"
 
+    in_force = policy_decision.rate_in_force(
+        "bb_policy_rate", repo.value, inflation.as_of, today=ctx.today)
+    if in_force != repo.value:
+        repo = replace(repo, value=in_force, source="BB")  # our record, not the row's outlet
+        repo_leg = f"{in_force:.2f}% repo"
     return (repo.value - inflation.value, inflation.as_of,
             _real_policy_note(repo, repo_leg, inflation))
 

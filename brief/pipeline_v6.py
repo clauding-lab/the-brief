@@ -25,7 +25,7 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from brief import chart_series_fetcher, pipeline as _pipeline
+from brief import chart_series_fetcher, pipeline as _pipeline, policy_decision
 from brief.claude.max_client import MaxCallError, run_max
 from brief.history import HttpClient, UrllibHttp
 from brief.press_override import is_press_card_source
@@ -146,6 +146,16 @@ def _to_v6_raw(
             # month/quarter name. Same underlying function `vintage.py` uses
             # for stale/warning metrics; here it runs unconditionally.
             dumped["period"] = period_label(m.as_of, m.cadence)
+            if m.id in policy_decision.CORRIDOR_NAMES:
+                # Issue #317: a live corridor row's date is the day its writer last
+                # confirmed the rate (landmine 24). As a bare "24 Dec 2026" the editor
+                # printed it as the decision date of a decision that never happened.
+                if not m.stale:
+                    dumped["period"] = f"in force on {dumped['period']}"
+                decision = policy_decision.decision_for(m.id, m.value, today) if today else None
+                if decision is not None:
+                    dumped["policy_decision"] = decision
+                    dumped["period"] = decision["period"] or dumped["period"]
             metrics_raw.append(dumped)
         out.append(
             {
@@ -1468,6 +1478,25 @@ _REAL_POLICY_RATE_SUB_MARKER = "p2p CPI"
 _REAL_POLICY_RATE_LABEL = _normalize_label("Real Policy Rate")
 
 
+def _stamp_policy_decision_subs(
+    final_brief: BriefPayloadV6, raw_sections: list[dict[str, Any]]
+) -> None:
+    """Print an announced-but-not-yet-live rate decision on its own corridor card,
+    whatever the model wrote there (issue #317's card read "Per Bangladesh Bank's 24 Dec
+    2026 rate decision"). An outage or approved-press card keeps its own label."""
+    raw_by_slug = {s.get("slug"): s for s in raw_sections}
+    for section in final_brief.sections:
+        raw_metrics = {_normalize_label(m["label"]): m
+                       for m in raw_by_slug.get(section.slug, {}).get("metrics", []) or []}
+        for metric in section.metrics:
+            original = raw_metrics.get(_normalize_label(metric.label), {})
+            decision = original.get("policy_decision")
+            if (decision is None or original.get("stale")
+                    or is_press_card_source(original.get("source") or "")):
+                continue
+            metric.sub = decision["card_sub"]
+
+
 def _stamp_real_policy_rate_sub(
     final_brief: BriefPayloadV6, raw_sections: list[dict[str, Any]]
 ) -> None:
@@ -1564,11 +1593,18 @@ _SUMMARY_MONTHLY_FETCHERS: dict[str, str] = {
 # point are different facts, and the digest now carries both.
 #
 # Real monthly series are stamped month-START or month-END inconsistently, so
-# an exact 365-day hit is not guaranteed — the nearest point inside this
-# tolerance counts, and anything outside it yields NO year-ago point at all.
-# Substituting the nearest-available point on a short window would recreate
-# exactly the misread this field exists to end.
-_YEAR_AGO_TOLERANCE_DAYS = 45
+# an exact 365-day hit is not guaranteed. The year-ago point must therefore sit
+# in the SAME CALENDAR MONTH one year earlier; no such point means NO year-ago
+# point at all. A day tolerance (45, until 25 Dec 2026) let the month next door
+# in: issue #317 set November 2026 remittance against December 2025 and printed
+# "down 8.8%" for a figure that was up 1.8%. DAILY series keep nearest-date, inside
+# a week: there the next session is the honest neighbour, whatever month it is in.
+_DAILY_YEAR_AGO_TOLERANCE_DAYS = 7
+#
+# slug -> (months to fetch, points the reader's chart draws), where the chart itself
+# is too short to hold its own year-ago month. The digest describes the drawn points.
+# 14, not 13: a row for the unfinished month is fetched, then dropped as future-dated.
+_SUMMARY_WINDOWS: dict[str, tuple[int, int]] = {"remit": (14, 12)}
 
 
 def _point_field(p: Any, name: str) -> Any:
@@ -1591,11 +1627,12 @@ def _coerce_ts(raw: Any) -> date_t | None:
 
 
 def _prior_year_point(
-    ordered: list[Any], last_ts: Any, get: Any
+    ordered: list[Any], last_ts: Any, get: Any, *, daily: bool = False
 ) -> tuple[Any, Any] | None:
-    """`(value, ts)` for the point closest to ONE YEAR before `last_ts`, or
-    None when the window does not reach back that far (nearest candidate more
-    than `_YEAR_AGO_TOLERANCE_DAYS` off) or the timestamps are unparseable."""
+    """`(value, ts)` for the point closest to ONE YEAR before `last_ts` within
+    the same calendar month of the previous year (`daily`: within a week of that
+    day), or None when the window holds no such point or the timestamps are
+    unparseable."""
     newest = _coerce_ts(last_ts)
     if newest is None:
         return None
@@ -1608,15 +1645,23 @@ def _prior_year_point(
         if stamped is None:
             continue
         gap = abs((stamped - target).days)
+        if daily:
+            is_same_period = gap <= _DAILY_YEAR_AGO_TOLERANCE_DAYS
+        else:
+            is_same_period = (stamped.year, stamped.month) == (newest.year - 1, newest.month)
+        if not is_same_period:
+            continue
         if best_gap is None or gap < best_gap:
             best, best_gap = p, gap
 
-    if best is None or best_gap > _YEAR_AGO_TOLERANCE_DAYS:
+    if best is None:
         return None
     return get(best, "value"), get(best, "ts")
 
 
-def summarize_series_points(points: list[Any]) -> dict[str, dict[str, Any]]:
+def summarize_series_points(
+    points: list[Any], *, drawn: int | None = None, daily: bool = False
+) -> dict[str, dict[str, Any]]:
     """Reduce a flat list of SeriesPointV6-like objects (`.key`/`.ts`/`.value`
     attributes, or dicts with the same keys) into a compact per-series-key
     digest: `{n, first_ts, first_value, last_ts, last_value, min, max,
@@ -1637,6 +1682,10 @@ def summarize_series_points(points: list[Any]) -> dict[str, dict[str, Any]]:
     a `TypeError` that would otherwise take down the whole pre-editor fetch.
     A key whose points are ALL None-valued is dropped from the output rather
     than emitting an empty/nonsensical digest.
+
+    `drawn` is how many of the newest points the reader's chart shows, when the
+    caller fetched more to reach the year-ago month: every field except the
+    year-ago pair describes those points only.
     """
     _get = _point_field
     by_key: dict[str, list[Any]] = {}
@@ -1650,10 +1699,11 @@ def summarize_series_points(points: list[Any]) -> dict[str, dict[str, Any]]:
     for key, pts in by_key.items():
         if not pts:
             continue
-        ordered = sorted(pts, key=lambda p: _get(p, "ts"))
+        fetched = sorted(pts, key=lambda p: _get(p, "ts"))
+        last_ts = _get(fetched[-1], "ts")
+        year_ago = _prior_year_point(fetched, last_ts, _get, daily=daily)
+        ordered = fetched[-drawn:] if drawn else fetched
         values = [_get(p, "value") for p in ordered]
-        last_ts = _get(ordered[-1], "ts")
-        year_ago = _prior_year_point(ordered, last_ts, _get)
         out[key] = {
             "n": len(ordered),
             "first_ts": _get(ordered[0], "ts"),
@@ -1796,10 +1846,12 @@ def _fetch_series_summaries(
     for slug, fn_name in _SUMMARY_MONTHLY_FETCHERS.items():
         try:
             fn = getattr(chart_series_fetcher, fn_name)
+            fetch_months, drawn = _SUMMARY_WINDOWS.get(slug, (None, None))
+            window = {"months": fetch_months} if fetch_months else {}
             series_by_id = (fn(history_monthly_client) if slug == "tbond"
-                            else fn(history_monthly_client, today=today))
+                            else fn(history_monthly_client, today=today, **window))
             flat = [pt for pts in series_by_id.values() for pt in pts]
-            out[slug] = summarize_series_points(flat)
+            out[slug] = summarize_series_points(flat, drawn=drawn)
         except Exception:  # noqa: BLE001 — graceful degradation
             logger.warning(
                 "v6: series_summary pre-fetch failed for slug=%s (fn=%s)",
@@ -1811,7 +1863,7 @@ def _fetch_series_summaries(
         dsex_series, _notes = chart_series_fetcher.fetch_dsex(
             http=http, supabase_url=supabase_url, service_key=service_key, today=today,
         )
-        out["dse"] = summarize_series_points(dsex_series)
+        out["dse"] = summarize_series_points(dsex_series, daily=True)
         if history_facts_out is not None:
             # Same point array the digest above was built from — no second fetch.
             session_low = _dsex_session_low_fact(dsex_series)
@@ -1824,7 +1876,7 @@ def _fetch_series_summaries(
         brent_series = chart_series_fetcher.fetch_brent(
             http=http, supabase_url=supabase_url, service_key=service_key, today=today,
         )
-        out["iran"] = summarize_series_points(brent_series)
+        out["iran"] = summarize_series_points(brent_series, daily=True)
     except Exception:  # noqa: BLE001 — graceful degradation
         logger.warning("v6: series_summary pre-fetch failed for slug=iran", exc_info=True)
 
@@ -1836,7 +1888,7 @@ def _fetch_series_summaries(
         mm_series = chart_series_fetcher.fetch_money_market(
             http=http, supabase_url=supabase_url, service_key=service_key, today=today,
         )
-        out["banking"] = summarize_series_points(mm_series)
+        out["banking"] = summarize_series_points(mm_series, daily=True)
     except Exception:  # noqa: BLE001 — graceful degradation
         logger.warning("v6: series_summary pre-fetch failed for slug=banking", exc_info=True)
 
@@ -3057,6 +3109,7 @@ def run_publish(
     # arithmetic — which repo rate minus which CPI print — is the only thing
     # that makes a restamp-lag error visible on the page.
     _stamp_real_policy_rate_sub(final_brief, editor_input["sections_raw"])
+    _stamp_policy_decision_subs(final_brief, editor_input["sections_raw"])
 
     # Restore the remittance observation before comparing published numbers;
     # the second pass below keeps its period authoritative after generic stamps.
