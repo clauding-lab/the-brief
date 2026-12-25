@@ -223,7 +223,7 @@ def _real_policy_rate(ctx: "BuilderContext") -> tuple[float | None, date | None,
     in_force = policy_decision.rate_in_force(
         "bb_policy_rate", repo.value, inflation.as_of, today=ctx.today)
     if in_force != repo.value:
-        repo = replace(repo, value=in_force)
+        repo = replace(repo, value=in_force, source="BB")  # our record, not the row's outlet
         repo_leg = f"{in_force:.2f}% repo"
     return (repo.value - inflation.value, inflation.as_of,
             _real_policy_note(repo, repo_leg, inflation))

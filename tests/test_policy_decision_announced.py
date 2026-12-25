@@ -237,6 +237,9 @@ def test_honest_sentences_do_not_warn(text):
     "Call money held 12bp under the policy rate at 9.38%.",
     "Until 3 Jan the policy rate remains on hold at 9.50%.",
     "Bangladesh Bank did not hold the policy rate; it cut it to 9.00%.",
+    "Bangladesh Bank kept the SDF and cut the policy rate to 9.00%.",
+    "Call money held close to the policy rate at 9.38%.",
+    "Banks are holding more cash in repo ahead of 3 January.",
 ])
 def test_reviewers_honest_sentences_do_not_warn(text):
     raw, _ = _raw(ISSUE_317, _rows(date(2026, 12, 24), 9.50, 7.50, 11.00))
@@ -245,14 +248,16 @@ def test_reviewers_honest_sentences_do_not_warn(text):
 
 @pytest.mark.parametrize("headline", [
     "Fed cuts policy rate by 25bp", "RBI cuts repo rate to 5.25%",
-    "Businesses demand policy rate cut", "No policy rate cut this time"])
+    "Businesses demand policy rate cut", "No policy rate cut this time", "Turkey cuts policy rate to 38%",
+    "BB cuts repo auctions to once a week", "BB raises repo tenor to 14 days"])
 def test_a_headline_about_someone_else_or_no_move_is_not_evidence(headline):
     brief = _brief(sub=None, todays_call="Bangladesh Bank held the policy rate at 10.00%.", headlines=[headline])
     assert check_policy_hold_claims(brief, {}) == []
 
 
 @pytest.mark.parametrize("headline", [
-    HEADLINE_316, HEADLINE_317, "Policy rate lowered to 9pc", "Repo rate reduced to 9%", "BB cuts policy rates"])
+    HEADLINE_316, HEADLINE_317, "Policy rate lowered to 9pc", "Repo rate reduced to 9%", "BB cuts policy rates",
+    "BB cuts policy rate in May", "BB cuts policy rate ahead of polls"])
 @pytest.mark.parametrize("claim", ["Bangladesh Bank kept the repo at 9.50%.", "The policy rate is steady at 9.50%.",
                                    "Bangladesh Bank held its key rate."])
 def test_plain_hold_claims_are_caught_against_plain_headlines(headline, claim):
@@ -326,6 +331,10 @@ def test_november_inflation_is_paired_with_the_old_rate_even_if_the_row_moves_ea
     value, _, note = macro._real_policy_rate(_ctx(ISSUE_317, rows))
     assert value == pytest.approx(1.53)
     assert "9.50% repo" in note
+    # An approved press row for the coming rate must not be credited with the old one.
+    rows["policy_rate_repo"] = HistoryRow("policy_rate_repo", ISSUE_317, 9.00, "media-approved:tbsnews")
+    value, _, note = macro._real_policy_rate(_ctx(ISSUE_317, rows))
+    assert value == pytest.approx(1.53) and "approved" not in note
 
 
 def test_january_inflation_is_paired_with_the_new_rate_and_names_that_cut():

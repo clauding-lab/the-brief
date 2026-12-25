@@ -93,3 +93,15 @@ def test_remittance_is_up_on_a_year_ago_and_the_digest_still_describes_the_drawn
     assert digest["n"] == len(chart) == 12
     assert (digest["first_ts"], digest["first_value"]) == (chart[0].ts, chart[0].value)
     assert digest["min"] == min(p.value for p in chart)
+
+
+def test_the_daily_fetchers_ask_for_the_daily_rule():
+    """1 Jan 2027: the DSEX window opens in January 2026, the newest close is 31 Dec."""
+    edge = [_p("dsex", "2026-01-01", 5000.0), _p("dsex", "2026-12-31", 5600.0)]
+    with patch("brief.history.MetricHistoryClient", _RemitHistory), \
+         patch("brief.pipeline_v6.chart_series_fetcher.fetch_dsex", return_value=(edge, [])), \
+         patch("brief.pipeline_v6.chart_series_fetcher.fetch_brent", return_value=edge), \
+         patch("brief.pipeline_v6.chart_series_fetcher.fetch_money_market", return_value=edge):
+        out = pipeline_v6._fetch_series_summaries(
+            today=date(2027, 1, 1), http=None, supabase_url="x", service_key="y")
+    assert {out[slug]["dsex"]["ts_1y_ago"] for slug in ("dse", "iran", "banking")} == {"2026-01-01"}

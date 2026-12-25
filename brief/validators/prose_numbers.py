@@ -77,6 +77,7 @@ from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
+from brief import policy_decision
 from brief.press_override import is_press_card_source
 
 
@@ -1309,7 +1310,8 @@ def check_year_ago_claims(
 # The brief told readers the policy rate had been held while its own news list carried
 # "Policy rate cut: Depositors stand to lose". The recorded decision stops that for the
 # decision we know about; this catches the next one nobody has recorded yet.
-_RATE = r"(?:(?:policy|repo|key) rates?|repo)\b"
+# A bare "repo" is the rate only when a figure follows; "repo auctions" and "cash in repo" are not.
+_RATE = r"(?:(?:policy|repo|key) rates?\b|repo (?:at|to|by) \d)"
 _POLICY_MOVE_HEADLINE_RE = re.compile(
     rf"\b{_RATE} (?:is |was |has been )?(?:cut|hike|hiked|lowered|reduced|slashed|trimmed|raised)\b(?!-)"
     r"|\b(?:cuts?|slash(?:es|ed)?|lower(?:s|ed)|reduc(?:es|ed)|trims?|trimmed|rais(?:es|ed)|hikes?|hiked)\b"
@@ -1320,13 +1322,13 @@ _POLICY_MOVE_HEADLINE_RE = re.compile(
 # demand, forecast or denial.
 _NOT_A_BB_MOVE_RE = re.compile(
     r"\b(?:Fed|Federal|RBI|India\w*|ECB|Europe\w*|BoE|England|UK|US|SBP|Pakistan\w*|Sri Lanka\w*|"
-    r"China|PBOC|Japan|BoJ|no|not|demands?|seeks?|wants?|urges?|calls?|expects?|expected|likely|"
-    r"may|might|could|should|if|before|ahead)\b",
+    r"China|PBOC|Japan|BoJ|Turkey|Turkish|Nepal|no|not|demands?|seeks?|wants?|urges?|calls?|expects?|"
+    r"expected|likely|(?<!in )may|might|could|should|if)\b",
     re.IGNORECASE,
 )
 _POLICY_HOLD_RE = re.compile(
     r"\b(?:held|holds?|holding|kept|keeps?|keeping|left|leaves?|leaving)\b"
-    r"(?:(?!\b(?:real|under|below|above|over|near|against|from)\b)[^.;]){0,25}"
+    r"(?:(?!\b(?:real|under|below|above|over|near|close|within|against|from|after|cuts?|rais(?:es|ed)|lowered)\b)[^.;]){0,25}"
     rf"\b{_RATE}"
     r"|(?<!real )\b(?:policy|repo) rate (?:(?:was|is|has been|stays?|stayed|remains?|remained) )?"
     r"(?:held|unchanged|steady|on hold|left|kept)\b",
@@ -1363,8 +1365,7 @@ def _confirmation_days(corridor: list[dict[str, Any]]) -> set[tuple[int, int]]:
     days: set[tuple[int, int]] = set()
     for m in corridor:
         confirmed = _parse_iso_date(m.get("as_of"))
-        decided = _parse_iso_date((m.get("policy_decision") or {}).get("decided_on"))
-        if confirmed is not None and not m.get("stale") and confirmed != decided:
+        if confirmed is not None and not m.get("stale") and confirmed != policy_decision.LATEST.decided:
             days.add((confirmed.day, confirmed.month))
     return days
 
@@ -1400,7 +1401,7 @@ def check_policy_hold_claims(
                 if dated is None:
                     continue
                 matched, note = dated.group(0), (
-                    "is the day our feed last confirmed the rate, not a decision date")
+                    "matches the day our feed last confirmed the rate, which is not a known decision date")
             warnings.append(NumberWarning(
                 kind="policy_hold_claim", section=section, field_path=path, matched_text=matched,
                 normalized_value=0.0, category="policy", nearest_value=None, nearest_delta=None,

@@ -47,7 +47,7 @@ When something ships broken, when a methodology gap is exposed, or when a smoke 
 
 **Lesson:** a feed of current values cannot express a change announced for later, and "nearest date" is not "same period": say what a date means, and match periods by period.
 
-**Prevention:** `brief/policy_decision.py` records announced decisions; corridor `period` reads "in force on ..."; year-ago points must share the calendar month; `check_policy_hold_claims` warns when prose and headlines disagree. Pinned by `tests/test_policy_decision_announced.py` and `tests/test_year_ago_same_month.py`, on the real rows and sentences.
+**Prevention:** `brief/policy_decision.py` records announced decisions; corridor `period` reads "in force on ..."; monthly year-ago points must share the calendar month (daily ones sit within 7 days); `check_policy_hold_claims` warns when prose and headlines disagree. Pinned by `tests/test_policy_decision_announced.py` and `tests/test_year_ago_same_month.py`, on the real rows and sentences.
 
 **Hotfix:** this change. Issue #317 itself was not corrected by it.
 
